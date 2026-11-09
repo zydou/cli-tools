@@ -1,0 +1,75 @@
+diff --git a/src/tls_front/fetcher/strategy.rs b/src/tls_front/fetcher/strategy.rs
+index b370eba..ad002ed 100644
+--- a/src/tls_front/fetcher/strategy.rs
++++ b/src/tls_front/fetcher/strategy.rs
+@@ -1,5 +1,15 @@
+ use super::*;
+ 
++/// True when `sni` is a literal IP address (IPv4 or IPv6).
++///
++/// rustls maps an IP SNI to `ServerName::IpAddress`, which omits the SNI
++/// extension entirely. Front servers that require SNI therefore abort the
++/// rustls handshake ("tls handshake eof"), so for IP SNI we skip rustls and
++/// keep the raw probe result, which already sends the literal IP in SNI.
++pub(crate) fn is_ip_addr(sni: &str) -> bool {
++    sni.parse::<std::net::IpAddr>().is_ok()
++}
++
+ /// Fetch real TLS metadata with an adaptive multi-profile strategy.
+ pub async fn fetch_real_tls_with_strategy(
+     host: &str,
+@@ -98,6 +108,23 @@ pub async fn fetch_real_tls_with_strategy(
+         return Err(anyhow!("TLS fetch strict-route failure"));
+     }
+ 
++    // An IP SNI maps to rustls's ServerName::IpAddress, which omits the SNI
++    // extension. Front servers that require SNI abort that handshake, so the
++    // rustls attempt is guaranteed to fail — skip it and keep the raw probe,
++    // which already sends the literal IP in SNI and carries the behavior profile.
++    if is_ip_addr(sni) {
++        return match raw_result {
++            Some(raw) => {
++                debug!(
++                    sni = %sni,
++                    "IP SNI: keeping raw TLS probe, skipping rustls (IpAddress omits SNI)"
++                );
++                Ok(raw)
++            }
++            None => Err(raw_last_error.unwrap_or_else(|| anyhow!("TLS fetch failed for IP SNI {sni}"))),
++        };
++    }
++
+     let elapsed = started_at.elapsed();
+     if elapsed >= total_budget {
+         return match raw_result {
+diff --git a/src/tls_front/fetcher/tests.rs b/src/tls_front/fetcher/tests.rs
+index 63556f3..1f89fde 100644
+--- a/src/tls_front/fetcher/tests.rs
++++ b/src/tls_front/fetcher/tests.rs
+@@ -5,9 +5,10 @@ use super::{
+     MLKEM768_CLIENT_ENCAPSULATION_KEY_LEN, ProfileCacheValue, TLS_NAMED_GROUP_X25519,
+     TLS_NAMED_GROUP_X25519MLKEM768, TlsFetchStrategy, X25519_KEY_SHARE_LEN, build_client_hello,
+     build_tls_fetch_proxy_header, derive_behavior_profile, encode_tls13_certificate_message,
+-    fetch_via_rustls_stream, order_profiles, profile_alpn, profile_cache, profile_cache_key,
+-    remove_profile_if_unchanged,
++    fetch_via_rustls_stream, order_profiles, profile_alpn, profile_cache,
++    profile_cache_key, remove_profile_if_unchanged,
+ };
++use super::strategy::is_ip_addr;
+ use crate::config::TlsFetchProfile;
+ use crate::crypto::SecureRandom;
+ use crate::protocol::constants::{
+@@ -523,3 +524,13 @@ fn test_build_tls_fetch_proxy_header_v1_with_tcp_addrs() {
+         b"PROXY TCP4 198.51.100.10 203.0.113.20 42000 443\r\n"
+     );
+ }
++
++#[test]
++fn test_is_ip_addr() {
++    assert!(is_ip_addr("1.1.1.1"));
++    assert!(is_ip_addr("::1"));
++    assert!(is_ip_addr("2001:db8::1"));
++    assert!(!is_ip_addr("petrovich.ru"));
++    assert!(!is_ip_addr(""));
++    assert!(!is_ip_addr("1.1.1"));
++}

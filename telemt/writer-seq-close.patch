@@ -1,0 +1,72 @@
+From e84db8430f59b46bc3b12752f6b40230b76f812a Mon Sep 17 00:00:00 2001
+From: zydou <git@zydou.me>
+Date: Tue, 18 Aug 2026 14:42:28 +0800
+Subject: [PATCH] Fix writer seq mismatch on iOS multi-account reconnect
+
+When iOS switches accounts, it performs a hard TCP disconnect (pause)
+followed by a complete reconnect (resume). The telemt middle proxy kept
+the upstream writer alive (idle) after the client disconnected. When iOS
+reconnected and bound to the same idle writer, the writer's encryption
+state (seq_no/IV) had advanced due to the RPC_CLOSE_EXT frame, but the
+Telegram server had already closed the session. This caused "ME RPC seq
+mismatch seq_no=1 expected=0" errors, cascading into endpoint quarantine
+and cutover storms.
+
+Fix: when a client disconnects and the writer has no other bound clients,
+immediately close the writer's downstream TCP via WriterCommand::Close.
+The refill mechanism creates a fresh writer (seq_no starting at 0) for
+the next connection, avoiding session state mismatch entirely.
+
+Verified by code inspection and cargo check (compiles cleanly).
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ src/transport/middle_proxy/registry/writer.rs |  9 +++++++++
+ src/transport/middle_proxy/send/close.rs      | 11 ++++++++++-
+ 2 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/src/transport/middle_proxy/registry/writer.rs b/src/transport/middle_proxy/registry/writer.rs
+index a3d375f..40044d7 100644
+--- a/src/transport/middle_proxy/registry/writer.rs
++++ b/src/transport/middle_proxy/registry/writer.rs
+@@ -515,6 +515,15 @@ impl ConnRegistry {
+             .unwrap_or(true)
+     }
+ 
++    /// Returns the number of clients currently bound to the given writer.
++    pub async fn writer_bound_count(&self, writer_id: u64) -> usize {
++        self.binding
++            .bound_clients_by_writer
++            .get(&writer_id)
++            .map(|count| *count.value())
++            .unwrap_or(0)
++    }
++
+     #[allow(dead_code)]
+     pub async fn unregister_writer_if_empty(&self, writer_id: u64) -> bool {
+         let mut binding = self.binding.inner.lock().await;
+diff --git a/src/transport/middle_proxy/send/close.rs b/src/transport/middle_proxy/send/close.rs
+index df5960d..6896401 100644
+--- a/src/transport/middle_proxy/send/close.rs
++++ b/src/transport/middle_proxy/send/close.rs
+@@ -20,7 +20,16 @@ impl MePool {
+         if let Some(w) = self.registry.get_writer(conn_id).await {
+             let payload = build_control_payload(RPC_CLOSE_EXT_U32, conn_id);
+             match w.tx.try_send(WriterCommand::ControlAndFlush(payload)) {
+-                Ok(()) => {}
++                Ok(()) => {
++                    // iOS multi-account fix: if this is the last client,
++                    // also close the writer's downstream TCP so the next
++                    // connection gets a fresh writer with clean state.
++                    if self.registry.writer_bound_count(w.writer_id).await <= 1 {
++                        debug!(conn_id, writer_id = w.writer_id,
++                            "Last client disconnected; closing writer downstream TCP");
++                        let _ = w.tx.try_send(WriterCommand::Close);
++                    }
++                }
+                 Err(TrySendError::Full(cmd)) => {
+                     match reserve_writer_command_slot(
+                         &w.tx,
+-- 
+2.34.1
+
