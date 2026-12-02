@@ -12,7 +12,7 @@ The repo is driven entirely by CI. There is no local build/test loop — changes
 
 ### Build manifest: `build.json`
 
-The single source of truth for what gets built: **20 tools, all enabled** (19 `rust`, 1 `golang`). No tool is currently `disabled`.
+The single source of truth for what gets built: **24 tools, all enabled** (21 `rust`, 3 `golang`). No tool is currently `disabled`.
 
 Each key is a tool name with:
 
@@ -25,7 +25,7 @@ Each key is a tool name with:
 - `target_*`: booleans per target triple. Every enabled rust tool builds all 6 except `telemt`, which is Linux-only; the field is what controls it.
 - `disabled`: set to `true` to skip a tool without removing its config. Still honored by `scheduler.py`, but unused as of now.
 
-**Enabled tools:** bore, delta, dua, gitui, gopls, igrep, lessi, lsd, macchina, mdcat, onefetch, repgrep, rust-analyzer, ryl, taplo, telemt, texlab, tokei, tree-sitter, zizmor.
+**Enabled tools:** delta, dua, gitui, gopls, igrep, lessi, lsd, macchina, mdcat, onefetch, repgrep, rust-analyzer, ryl, taplo, telemt, texlab, tokei, tree-sitter, zizmor.
 
 ### Scheduler: `scheduler.py`
 
@@ -86,7 +86,7 @@ There is no local build harness. The Python scripts (`scheduler.py`, `uploader.p
 - **Binary name vs tool name**: the `bin` field can differ from the dict key. Current mismatches: `igrep`→`ig`, `repgrep`→`rgr`.
 - New tools normally only need `build.json` + the sub-repo. A customization is a `<tool>/patch.sh`; the workflow already runs it, so there is no YAML to edit.
 - Rust release profile is hardened in `build-rust.yml`: `strip = true`, `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`.
-- `--locked` is omitted for `bore`, `mdcat`, and `tree-sitter` because their upstream `Cargo.lock` is frequently out of sync with `Cargo.toml` on HEAD.
+- `--locked` is omitted for `mdcat` and `tree-sitter` because their upstream `Cargo.lock` is frequently out of sync with `Cargo.toml` on HEAD.
 - The active state lives in `build.json` + the workflow YAMLs, not in git history — early `feat:` commits that added per-tool READMEs, the tmux C build, and `hoard/openssl.patch` were deleted in `2d95f02` and their files no longer exist.
 
 ## Known quirks

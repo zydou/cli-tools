@@ -1,17 +1,4 @@
 {
-  "bore": {
-    "bin": "bore",
-    "type": "rust",
-    "build_args": "--release",
-    "target_aarch64_darwin": true,
-    "target_aarch64_linux_gnu": true,
-    "target_aarch64_linux_musl": true,
-    "target_x86_64_darwin": true,
-    "target_x86_64_linux_gnu": true,
-    "target_x86_64_linux_musl": true,
-    "upstream": "zydou/bore",
-    "repo": "zydou/bore-binary"
-  },
   "delta": {
     "bin": "delta",
     "type": "rust",
