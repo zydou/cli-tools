@@ -4,11 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Repo Is
 
-`cli-tools` is a **nightly cross-compilation build farm** for popular third-party CLI tools.
-It does not contain the tools' source code — instead it holds build configuration, per-tool patches, and GitHub Actions workflows that checkout upstream repos, cross-compile them for multiple targets, and publish the resulting binaries as GitHub release assets in a per-tool **sub-repo** (`zydou/<tool>-binary`).
+`cli-tools` is a **nightly cross-compilation build farm** for popular third-party CLI tools. It does not contain the tools' source code — instead it holds build configuration, per-tool patches, and GitHub Actions workflows that checkout upstream repos, cross-compile them for multiple targets, and publish the resulting binaries as GitHub release assets in a per-tool **sub-repo** (`zydou/<tool>-binary`).
 
-The repo is driven entirely by CI.
-There is no local build/test loop — changes to `build.json` or the workflow files are validated by pushing to `main` and observing the resulting workflow runs.
+The repo is driven entirely by CI. There is no local build/test loop — changes to `build.json` or the workflow files are validated by pushing to `main` and observing the resulting workflow runs.
 
 ## Architecture
 
@@ -55,14 +53,13 @@ Called at the end of every build job. Uploads the tarball with `--clobber` (repl
 
 There are no per-tool READMEs. Only tools with build customization have a directory:
 
-- `bore/` — `patch.sh` + `http-proxy.patch`
 - `gitui/` — `patch.sh` + `start-tab.patch`
 - `gopls/` — `.goreleaser.yaml` (the only Go tool, so the only such file)
 - `tree-sitter/` — `patch.sh`
 - `mdcat/` — `patch.sh` + `vendored-curl.patch`
 - `lsd/` — `patch.sh` + `symlink-target-size.patch`
 
-`<tool>/patch.sh` is the single entry point for that tool's customization. One step in `build-rust.yml` runs it when the script exists — it `cd`s into `upstream` and executes `bash <tool>/patch.sh`. Every script documents why the tool needs the change and fails loudly, naming what drifted, if the customization no longer applies. `bore`, `gitui`, `mdcat` and `lsd` gate `git apply` behind `git apply --check`. `tree-sitter/patch.sh` is a text transform rather than a patch — upstream reflows the rquickjs dependency line every release, which has broken a `git apply` patch twice — and it fails loudly if it cannot remove the `bindgen` feature, but skips when upstream has no `crates/generate/Cargo.toml` (pre-0.26 releases) or never enables that feature.
+`<tool>/patch.sh` is the single entry point for that tool's customization. One step in `build-rust.yml` runs it when the script exists — it `cd`s into `upstream` and executes `bash <tool>/patch.sh`. Every script documents why the tool needs the change and fails loudly, naming what drifted, if the customization no longer applies. `gitui`, `mdcat` and `lsd` gate `git apply` behind `git apply --check`. `tree-sitter/patch.sh` is a text transform rather than a patch — upstream reflows the rquickjs dependency line every release, which has broken a `git apply` patch twice — and it fails loudly if it cannot remove the `bindgen` feature, but skips when upstream has no `crates/generate/Cargo.toml` (pre-0.26 releases) or never enables that feature.
 
 ## Common tasks
 
@@ -80,10 +77,7 @@ Use **Actions → Build Rust / Build Go → Run workflow** on GitHub, supplying 
 
 ### Test changes locally
 
-There is no local build harness.
-The Python scripts (`scheduler.py`, `uploader.py`) require `GITHUB_TOKEN` and `GITHUB_REPOSITORY` env vars and talk to the GitHub API.
-The actual compilation happens inside GitHub Actions runners.
-Validate by pushing to `main` and watching the workflow runs.
+There is no local build harness. The Python scripts (`scheduler.py`, `uploader.py`) require `GITHUB_TOKEN` and `GITHUB_REPOSITORY` env vars and talk to the GitHub API. The actual compilation happens inside GitHub Actions runners. Validate by pushing to `main` and watching the workflow runs.
 
 ## Conventions
 

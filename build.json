@@ -9,7 +9,7 @@
     "target_x86_64_darwin": true,
     "target_x86_64_linux_gnu": true,
     "target_x86_64_linux_musl": true,
-    "upstream": "ekzhang/bore",
+    "upstream": "zydou/bore",
     "repo": "zydou/bore-binary"
   },
   "delta": {
