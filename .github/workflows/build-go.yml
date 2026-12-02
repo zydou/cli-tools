@@ -70,7 +70,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@main
         with:
-          go-version: '${{ inputs.goversion }}'
+          go-version: ${{ inputs.goversion }}
           cache-dependency-path: upstream/go.sum
 
       - uses: goreleaser/goreleaser-action@master
@@ -106,6 +106,23 @@ jobs:
           dasel put -f "upstream/.goreleaser.yaml" --value "${{inputs.name}}" "builds.[0].binary"
           dasel put -f "upstream/.goreleaser.yaml" --value "${{inputs.ldflags}}" "builds.[0].ldflags"
           cat "upstream/.goreleaser.yaml"
+
+      # Per-tool customizations live in <tool>/patch.sh and run from inside
+      # the upstream checkout, as build-rust.yml runs them. Each script
+      # documents why the tool needs it and fails loudly — naming what
+      # drifted — if the customization no longer applies. No-op for tools
+      # without one.
+      #
+      # The test must check <tool>/patch.sh directly: a hashFiles glob is
+      # resolved at step start, after the upstream checkout, so it could
+      # match an unrelated upstream/patch.sh and run the step for a tool
+      # that has none.
+      - name: Apply patch
+        run: |
+          if [ -f "${{ inputs.name }}/patch.sh" ]; then
+            cd upstream
+            bash "../${{ inputs.name }}/patch.sh"
+          fi
 
       # Go cross-compiles all targets natively — one goreleaser run
       # produces linux-amd64, linux-arm64, darwin-amd64, darwin-arm64.

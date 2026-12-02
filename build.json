@@ -298,5 +298,12 @@
     "target_x86_64_linux_musl": true,
     "upstream": "zizmorcore/zizmor",
     "repo": "zydou/zizmor-binary"
+  },
+  "magpie": {
+    "type": "golang",
+    "goversion": "~1.26",
+    "ldflags": "-s -w",
+    "upstream": "yetone/magpie",
+    "repo": "zydou/magpie-binary"
   }
 }

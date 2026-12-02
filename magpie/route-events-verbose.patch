@@ -1,0 +1,339 @@
+diff --git a/docs/reference.md b/docs/reference.md
+index 404e6eb9d..f47598528 100644
+--- a/docs/reference.md
++++ b/docs/reference.md
+@@ -3346,7 +3346,11 @@ cursor, `kind` what changed, `route` the request as it is now: `id`,
+ that `id` and drops it once `phase` is `done` or `dropped`. A 409
+ `snapshot_required`, an `event: reset`, a restart of magpie or a dropped
+ connection means: take a snapshot again. No session, account, key, folder,
+-prompt, reply or error text is in it. It answers as `/v1/magpie/usage`
++prompt, reply or error text is in it. *This fork adds:* the route's
++`session` and `kind`, and while a reply streams a `route_progress` event
++(at most one per 500 ms, never replayed) carrying the running `bytes`,
++`contentAt` and `estTok` — the same counts `/v1/magpie/route` holds. It
++answers as `/v1/magpie/usage`
+ does: this machine, another only with a gateway key while magpie is
+ shared, and never a held key. Give a display a read-only key,
+ `magpie gateway-key add Screen --read-only`, which can spend nothing. See
+diff --git a/docs/subsystems/gateway-routing.md b/docs/subsystems/gateway-routing.md
+index cc312214f..c5ce5dde2 100644
+--- a/docs/subsystems/gateway-routing.md
++++ b/docs/subsystems/gateway-routing.md
+@@ -2236,6 +2236,18 @@ folder, prompt, reply or error text. Kinds: `request_started`,
+ `attempt_started`, `first_content`, `attempt_finished`, `request_finished`,
+ `request_dropped`, `route_changed`.
+ 
++*This fork adds:* every event also tells the route's `session` (the
++client's session id) and `kind`, and the reply's running totals as they
++grow — `bytes`, `contentAt` and `estTok` (`live.go`'s counts, the same
++numbers `/v1/magpie/route`'s trace holds), with a `route_progress` event
++on an open stream at most once every 500 ms while a reply is streaming.
++A progress event is never kept in the ring and moves no cursor: a reader
++that reconnects takes the same numbers from a snapshot, and one that
++fell behind is not replayed progress. Upstream keeps the feed anonymous
++by design (#3387, no session id at all); this fork opts its own
++deployment in — the account, key, folder, prompt, reply and error text
++stay out as before.
++
+ Changes are recorded in `trace.begin` and `trace.update` (a diff of
+ `activityOf` before and after) into a ring of the last 512, under
+ `trace.mu`; writes to the socket hold no lock. The first content is told as
+diff --git a/internal/gateway/route_events.go b/internal/gateway/route_events.go
+index 59539e0ce..9e79fdbf7 100644
+--- a/internal/gateway/route_events.go
++++ b/internal/gateway/route_events.go
+@@ -51,6 +51,13 @@ const routeEventsRefused = "magpie's routing events are told to another machine
+ 
+ // routeActivity is what the feed tells of a request. ID is the route's,
+ // never a session's, an account's or a key's; Attempt counts from 1.
++//
++// Local addition: Session, Kind, Bytes, ContentAt and EstTok are told too,
++// for a status line that follows one session's turns (the fork at
++// cli-tools/magpie). Upstream keeps the display feed anonymous by design
++// (#3387); this fork opts its own deployment in to the session id and the
++// reply's running progress (live.go's counts), which /v1/magpie/route and
++// the trace alone told before.
+ type routeActivity struct {
+ 	ID       string    `json:"id"`
+ 	Time     time.Time `json:"time"`
+@@ -64,6 +71,15 @@ type routeActivity struct {
+ 	Failed   bool      `json:"failed,omitempty"`
+ 	Millis   int64     `json:"ms,omitempty"`
+ 	TTFT     int64     `json:"ttft_ms,omitempty"`
++	// Session: the client's session id (Route.Session), "" when the request
++	// has none. Kind: what the call is for (Route.Kind): a title, a
++	// subagent. Bytes, ContentAt and EstTok: the reply as it reaches the
++	// agent (live.go), the last values written by trace.liveBytes.
++	Session   string `json:"session,omitempty"`
++	Kind      string `json:"kind,omitempty"`
++	Bytes     int64  `json:"bytes,omitempty"`
++	ContentAt int64  `json:"contentAt,omitempty"`
++	EstTok    int    `json:"estTok,omitempty"`
+ }
+ 
+ // The phases a route is in.
+@@ -78,6 +94,7 @@ const (
+ 
+ func activityOf(r *Route) routeActivity {
+ 	a := routeActivity{ID: strconv.FormatInt(r.ID, 36), Time: r.Time, Agent: r.Agent,
++		Session: r.Session, Kind: r.Kind, Bytes: r.Bytes, ContentAt: r.ContentAt, EstTok: r.EstTok,
+ 		Phase: phaseStarted, Attempt: len(r.Tries)}
+ 	if n := len(r.Tries); n > 0 {
+ 		tr := r.Tries[n-1]
+@@ -279,6 +296,22 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
+ 	t := &s.trace
+ 	beat := time.NewTicker(routeEventsBeat)
+ 	defer beat.Stop()
++	// progress: the route's running totals as they are told (noteProgress),
++	// a stream open beside the activity ring's changes. Buffered for a
++	// burst, dropped when the reader lags; the ring's own events carry the
++	// state onward.
++	progress := make(chan routeActivityEvent, 16)
++	t.mu.Lock()
++	if t.progress == nil {
++		t.progress = map[chan routeActivityEvent]bool{}
++	}
++	t.progress[progress] = true
++	t.mu.Unlock()
++	defer func() {
++		t.mu.Lock()
++		delete(t.progress, progress)
++		t.mu.Unlock()
++	}()
+ 	rc := http.NewResponseController(w)
+ 	defer rc.SetWriteDeadline(time.Time{})
+ 	started := false
+@@ -345,6 +378,18 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
+ 			return
+ 		case <-s.streamsEnding():
+ 			return
++		case ev := <-progress:
++			// a reply's running totals, told as they are (noteProgress):
++			// no cursor of its own, never replayed; the ring's next event
++			// carries the same numbers forward
++			if started {
++				if !still() {
++					return
++				}
++				if !write("route", "", ev) || rc.Flush() != nil {
++					return
++				}
++			}
+ 		case <-wake:
+ 		case <-beat.C:
+ 			checked = time.Time{}
+diff --git a/internal/gateway/route_events_test.go b/internal/gateway/route_events_test.go
+index b75196a27..ef4cf0bdd 100644
+--- a/internal/gateway/route_events_test.go
++++ b/internal/gateway/route_events_test.go
+@@ -215,8 +215,16 @@ func TestRouteEventsReplayAndRevocation(t *testing.T) {
+ 	for i := 0; i < 6; i++ {
+ 		ev := mustActivity(t, scan)
+ 		b, _ := json.Marshal(ev)
+-		if strings.Contains(string(b), "private-") {
+-			t.Fatalf("private metadata in event: %s", b)
++		// this fork tells the session on purpose (routeActivity.Session):
++		// "private-session" is it, and stays; the account's, the key's
++		// fingerprint and the folder's names never appear
++		for _, what := range []string{"private-account", "private-email", "private-folder", "private-error"} {
++			if strings.Contains(string(b), what) {
++				t.Fatalf("private metadata in event: %s", b)
++			}
++		}
++		if ev.Route.Session != "private-session" {
++			t.Fatalf("this fork tells the session: %s", b)
+ 		}
+ 		if ev.Kind == "request_finished" {
+ 			ids[ev.Route.ID] = true
+@@ -366,7 +374,9 @@ func TestRouteEventsLiveFallback(t *testing.T) {
+ 			first[ev.Route.ID] = true
+ 			fallback = fallback || ev.Route.Fallback
+ 		}
+-		if b, _ := json.Marshal(ev); strings.Contains(string(b), "private-") {
++		// this fork tells the session (private-session) on purpose; the
++		// account's seat and its key's fingerprint never appear
++		if b, _ := json.Marshal(ev); strings.Contains(string(b), "private-account") {
+ 			t.Fatalf("content leaked: %s", b)
+ 		}
+ 	}
+@@ -398,3 +408,103 @@ func TestRouteEventsLiveFallback(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// This fork's additions: the feed tells the session and the kind, and a
++// stream open hears a reply's running totals as they grow (route_progress,
++// throttled by progressEvery), which the ring never replays: a reader that
++// reconnects with a cursor takes the same numbers from a snapshot instead.
++func TestRouteEventsSessionAndProgress(t *testing.T) {
++	fresh(t)
++	_, key := displayKey(t)
++	release := make(chan struct{})
++	var once sync.Once
++	finish := func() { once.Do(func() { close(release) }) }
++	defer finish()
++	slowOn(t, "p", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "text/event-stream")
++		// more writes than progressEvery lets through, spread past it
++		for i := 0; i < 8; i++ {
++			io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"reply text\"}}]}\n\n")
++			w.(http.Flusher).Flush()
++			select {
++			case <-release:
++				io.WriteString(w, "data: [DONE]\n\n")
++				return
++			case <-r.Context().Done():
++				return
++			case <-time.After(progressEvery):
++			}
++		}
++		io.WriteString(w, "data: [DONE]\n\n")
++	}))
++	s := New()
++	srv := httptest.NewServer(lanGuard(s.Handler()))
++	t.Cleanup(srv.Close)
++	stream := activityStream(t, srv.URL, key, activitySnapshot(t, srv.URL, key).Cursor)
++	scan := bufio.NewScanner(stream.Body)
++	// every route event, progress included: the feed's own helper skips
++	// one without a cursor, and progress has none of its own
++	next := func(t *testing.T) routeActivityEvent {
++		t.Helper()
++		for scan.Scan() {
++			if data, ok := strings.CutPrefix(scan.Text(), "data: "); ok {
++				var ev routeActivityEvent
++				if err := json.Unmarshal([]byte(data), &ev); err != nil {
++					t.Fatal(err)
++				}
++				return ev
++			}
++		}
++		t.Fatalf("event stream ended: %v", scan.Err())
++		return routeActivityEvent{}
++	}
++	done := make(chan error, 1)
++	go func() {
++		req, _ := http.NewRequest("POST", srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"p/m","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
++		req.Header.Set("Authorization", "Bearer "+Token)
++		req.Header.Set(SessionHeader, "my-session")
++		res, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
++		if err == nil {
++			_, err = io.Copy(io.Discard, res.Body)
++			res.Body.Close()
++		}
++		done <- err
++	}()
++	saw := map[string]bool{}
++	var est int; var byts int64
++	for !saw["request_finished"] {
++		ev := next(t)
++		saw[ev.Kind] = true
++		if ev.Route.Session != "my-session" {
++			t.Fatalf("this fork tells the session: %+v", ev)
++		}
++		if ev.Kind == "route_progress" {
++			// estTok needs a learned rate (three streamed replies), so it
++			// may stay 0; the bytes grow with every write either way
++			if ev.Route.Bytes <= byts {
++				t.Fatalf("progress not growing: %+v", ev.Route)
++			}
++			if ev.Cursor != "" {
++				t.Fatal("a progress event carries no cursor")
++			}
++			est, byts = max(est, ev.Route.EstTok), ev.Route.Bytes
++		}
++	}
++	if !saw["route_progress"] {
++		t.Fatal("a streamed reply told no progress")
++	}
++	if err := <-done; err != nil {
++		t.Fatal(err)
++	}
++	// the finished route holds at least what a progress event told: the
++	// ring's own events tell the newest totals as part of the route's
++	// state, so a reader that reconnects misses nothing by progress
++	// never being replayed
++	s.trace.mu.Lock()
++	for _, r := range s.trace.routes {
++		if r.Done && r.Bytes < byts {
++			t.Errorf("the finished route holds less than a progress event told: %d < %d", r.Bytes, byts)
++		}
++	}
++	s.trace.mu.Unlock()
++}
+diff --git a/internal/gateway/trace.go b/internal/gateway/trace.go
+index a5b640ccb..4c29cb2fc 100644
+--- a/internal/gateway/trace.go
++++ b/internal/gateway/trace.go
+@@ -178,6 +178,11 @@ type Route struct {
+ 	// is unknown (maskingMs)
+ 	Phase   string `json:"phase,omitempty"`
+ 	Masking int64  `json:"masking,omitempty"`
++	// progressAt: when the feed was last told this route's running
++	// totals (trace.liveBytes, throttled by progressEvery). Under
++	// trace.mu, and present here rather than a side map for it moves
++	// with the route alone.
++	progressAt time.Time
+ 	// Bytes, ContentAt and EstTok: the reply as it reaches the agent
+ 	// (live.go), the bytes it has had, the epoch ms content last came, and
+ 	// the output tokens estimated from it, 0 while its pair has no rate
+@@ -773,6 +778,10 @@ type trace struct {
+ 	totals Totals
+ 	// activity is the route-events feed's last changes (route_events.go)
+ 	activity routeActivityLog
++	// progress are the route-events streams open, each sent a route's
++	// running totals as they are told (noteProgress, live.go). Kept apart
++	// from the activity ring: progress is never replayed.
++	progress map[chan routeActivityEvent]bool
+ 	// bodies are the last requests' masked bodies, for their prompts'
+ 	// text (PromptText): in memory only, never in the history
+ 	bodies []keptBody
+@@ -1045,6 +1054,14 @@ func (t *trace) update(r *Route, f func(r *Route)) {
+ // output tokens. Each write wakes the pages waiting, which gather a
+ // moment before they read (traceGather), so a stream's many writes reach
+ // a page a few times a second, and the last before a pause is not lost.
++//
++// Local addition: it also tells the route-events feed, throttled to at
++// most one event per route every progressEvery, so a status line shows
++// the reply growing without the feed carrying every write. The progress
++// event is told to the streams open only (noteProgress), never kept in
++// the ring: a reader that reconnects takes a snapshot, which holds the
++// same numbers. The first write and every wake of trace.changed happen
++// as before, so the pages and long polls are unchanged.
+ func (t *trace) liveBytes(rt *Route, bytes, contentAt int64, est int) {
+ 	if rt == nil {
+ 		return
+@@ -1053,7 +1070,34 @@ func (t *trace) liveBytes(rt *Route, bytes, contentAt int64, est int) {
+ 	rt.Bytes, rt.ContentAt, rt.EstTok = bytes, contentAt, est
+ 	t.changed()
+ 	rt.Seq = t.seq
++	tell := !rt.Done && !rt.offFeed && time.Since(rt.progressAt) >= progressEvery
++	rt.progressAt = time.Now()
+ 	t.mu.Unlock()
++	if tell {
++		t.noteProgress(rt)
++	}
++}
++
++// progressEvery is how long between two progress events of one route.
++const progressEvery = 500 * time.Millisecond
++
++// noteProgress tells the route-events streams open a route's running
++// totals (liveBytes, throttled): unlike noteActivity it is kept in no
++// ring and moves no cursor, for a reader that reconnects takes a
++// snapshot (the same numbers) and one that fell behind is not replayed
++// progress. Called under t.mu, like activityOf's other callers; the
++// sends are non-blocking, so a stream whose reader lags drops the
++// event: it hears the next one, or takes a snapshot on reset.
++func (t *trace) noteProgress(rt *Route) {
++	t.mu.Lock()
++	defer t.mu.Unlock()
++	ev := routeActivityEvent{Kind: "route_progress", Active: t.going(), Route: activityOf(rt)}
++	for s := range t.progress {
++		select {
++		case s <- ev:
++		default:
++		}
++	}
+ }
+ 
+ // gatewayTrace tells this gateway's routing to another magpie on the same

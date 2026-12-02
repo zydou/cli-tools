@@ -1,0 +1,31 @@
+---
+version: 2
+
+builds:
+  - env:
+      - CGO_ENABLED=0
+    main: .
+    # nogui,grpcnotrace: the server build, as magpie's own Dockerfile
+    # builds it (the GUI needs a desktop's webkit; a server doesn't).
+    flags:
+      - -tags
+      - nogui,grpcnotrace
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - formats: [tar.xz]
+    # only binary, do not include any additional files
+    files:
+      - not-exists*
+    name_template: >-
+      {{ .ProjectName }}-
+      {{- .Os }}-
+      {{- .Arch }}
+      {{- with .Arm }}v{{ . }}{{ end }}
+      {{- with .Mips }}-{{ . }}{{ end }}
+      {{- if not (eq .Amd64 "v1") }}{{ .Amd64 }}{{ end }}
