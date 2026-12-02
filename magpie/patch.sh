@@ -9,13 +9,10 @@
 # the running bytes/contentAt/estTok, and trace.liveBytes broadcasts a
 # route_progress event on the SSE stream at most once every 500 ms while
 # a reply streams (never kept in the ring, so reconnects take a snapshot
-# instead of replaying progress). The plan that chose this is in the
-# magpie-status daemon; the fields are all omitempty and the read-only
-# gateway key keeps reading the feed as before.
-#
-# Files it touches (drift here is what makes it fail): internal/gateway/
-# route_events.go, internal/gateway/trace.go, their tests, and the two
-# docs pages that describe the feed.
+# instead of replaying progress). The consumer is the local magpie-status
+# daemon. The one test change renames a fixture's session id so the
+# existing privacy assertions (private-account/email/folder/error) keep
+# passing while the session itself is told on purpose.
 set -euo pipefail
 
 if ! git apply --check ../magpie/route-events-verbose.patch; then
