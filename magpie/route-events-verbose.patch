@@ -76,7 +76,7 @@ index 59539e0ce..6c168211a 100644
  		case <-beat.C:
  			checked = time.Time{}
 diff --git a/internal/gateway/route_events_test.go b/internal/gateway/route_events_test.go
-index b75196a27..add21930d 100644
+index b75196a27..313a342b1 100644
 --- a/internal/gateway/route_events_test.go
 +++ b/internal/gateway/route_events_test.go
 @@ -187,9 +187,10 @@ func mustActivity(t *testing.T, scan *bufio.Scanner) routeActivityEvent {
@@ -115,8 +115,48 @@ index b75196a27..add21930d 100644
  			res, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
  			if err == nil {
  				_, err = io.Copy(io.Discard, res.Body)
+@@ -398,3 +399,39 @@ func TestRouteEventsLiveFallback(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// A reply writing continuously is told every progressEvery: the clock
++// runs from the last event sent, not from the last write. A write every
++// few milliseconds used to reset the clock, so the feed heard nothing
++// while a reply streamed — the status line sat on the first content's
++// bytes until the request finished.
++func TestRouteProgressToldWhileWritingContinuously(t *testing.T) {
++	tr := &trace{progress: map[chan routeActivityEvent]bool{}}
++	ch := make(chan routeActivityEvent, 64)
++	tr.progress[ch] = true
++	rt := &Route{}
++	drain := func() int {
++		n := 0
++		for {
++			select {
++			case <-ch:
++				n++
++			default:
++				return n
++			}
++		}
++	}
++	tr.liveBytes(rt, 1, 0, 0)
++	if drain() != 1 {
++		t.Fatal("the first write was not told")
++	}
++	// no single gap between writes reaches progressEvery, yet one event
++	// must still come as wall time passes
++	for i := 0; i < 300; i++ {
++		tr.liveBytes(rt, int64(i+2), 0, 0)
++		time.Sleep(5 * time.Millisecond)
++	}
++	if drain() == 0 {
++		t.Fatal("nothing told while writing continuously")
++	}
++}
 diff --git a/internal/gateway/trace.go b/internal/gateway/trace.go
-index 0572eb3c6..654f29d24 100644
+index 0572eb3c6..5118a2797 100644
 --- a/internal/gateway/trace.go
 +++ b/internal/gateway/trace.go
 @@ -186,6 +186,9 @@ type Route struct {
@@ -147,12 +187,16 @@ index 0572eb3c6..654f29d24 100644
  func (t *trace) liveBytes(rt *Route, bytes, contentAt int64, est int) {
  	if rt == nil {
  		return
-@@ -1067,7 +1074,29 @@ func (t *trace) liveBytes(rt *Route, bytes, contentAt int64, est int) {
+@@ -1067,7 +1074,33 @@ func (t *trace) liveBytes(rt *Route, bytes, contentAt int64, est int) {
  	rt.Bytes, rt.ContentAt, rt.EstTok = bytes, contentAt, est
  	t.changed()
  	rt.Seq = t.seq
 +	tell := !rt.Done && !rt.offFeed && time.Since(rt.progressAt) >= progressEvery
-+	rt.progressAt = time.Now()
++	if tell {
++		// the clock runs from the last event sent, not the last write:
++		// a reply writing continuously would otherwise never tell
++		rt.progressAt = time.Now()
++	}
  	t.mu.Unlock()
 +	if tell {
 +		t.noteProgress(rt)
