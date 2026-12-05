@@ -1,0 +1,209 @@
+diff --git a/src/cli.rs b/src/cli.rs
+index 4fe37cb..07e32ab 100644
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -44,6 +44,8 @@ pub enum Command {
+         #[arg(long)]
+         cwd: Option<std::path::PathBuf>,
+         #[arg(long)]
++        task: Option<String>,
++        #[arg(long)]
+         timeout_ms: u64,
+         #[arg(last = true)]
+         run: String,
+diff --git a/src/input.rs b/src/input.rs
+index 83b773f..e5757dc 100644
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -251,7 +251,7 @@ where
+ /// The JSON Claude Code writes to the `subagentStatusLine` command: the
+ /// session and the background tasks (subagents, shells, workflows) listed
+ /// under the prompt, one line each.
+-#[derive(Clone, Debug, Default, Deserialize)]
++#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+ #[serde(default)]
+ pub struct SubagentInput {
+     #[serde(deserialize_with = "lenient")]
+@@ -265,7 +265,7 @@ pub struct SubagentInput {
+     pub tasks: Vec<Task>,
+ }
+ 
+-#[derive(Clone, Debug, Default, Deserialize)]
++#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+ #[serde(default, rename_all = "camelCase")]
+ pub struct Task {
+     pub id: String,
+@@ -314,6 +314,17 @@ impl SubagentInput {
+         value.get("tasks")?.as_array()?;
+         serde_json::from_value(value).ok()
+     }
++
++    /// The payload of one task's line: the same fields with only that
++    /// task, so a command run for the line describes it alone.
++    pub fn one(&self, task: &Task) -> SubagentInput {
++        SubagentInput {
++            session_id: self.session_id.clone(),
++            cwd: self.cwd.clone(),
++            columns: self.columns,
++            tasks: vec![task.clone()],
++        }
++    }
+ }
+ 
+ impl Task {
+@@ -466,4 +477,21 @@ mod tests {
+         let input = Input::parse(r#"{"cwd": "/a", "workspace": {"current_dir": ""}}"#).unwrap();
+         assert_eq!(input.current_dir(), Some("/a"));
+     }
++
++    #[test]
++    fn a_line_gets_its_task_alone() {
++        let json = r#"{"session_id": "s1", "cwd": "/w/app", "columns": 120, "tasks": [
++            {"id": "a1", "type": "local_agent", "status": "running"},
++            {"id": "b1", "type": "local_bash", "status": "running"}]}"#;
++        let sub = SubagentInput::detect(json).unwrap();
++        let one = sub.one(&sub.tasks[0]);
++        assert_eq!(one.session_id.as_deref(), Some("s1"));
++        assert_eq!(one.columns, Some(120));
++        // what a command gets on stdin reads back as this one task's line
++        let text = serde_json::to_string(&one).unwrap();
++        let back = SubagentInput::detect(&text).unwrap();
++        assert_eq!(back.session_id.as_deref(), Some("s1"));
++        assert_eq!(back.tasks.len(), 1);
++        assert_eq!(back.tasks[0].id, "a1");
++    }
+ }
+diff --git a/src/main.rs b/src/main.rs
+index a8e4d1e..acbdc1b 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -27,11 +27,12 @@ fn main() {
+         }
+         Some(Command::RefreshCmd {
+             cwd,
++            task,
+             timeout_ms,
+             run,
+         }) => {
+             let timeout = std::time::Duration::from_millis(timeout_ms);
+-            return state::cmd_cache::refresh(&run, cwd.as_deref(), timeout);
++            return state::cmd_cache::refresh(&run, cwd.as_deref(), task.as_deref(), timeout);
+         }
+         None => {}
+     }
+diff --git a/src/metrics/custom.rs b/src/metrics/custom.rs
+index 58a7c00..2d03ba5 100644
+--- a/src/metrics/custom.rs
++++ b/src/metrics/custom.rs
+@@ -75,6 +75,7 @@ fn cmd(ctx: &Ctx, opts: &Options) -> Option<Reading> {
+         Commands::Run { stdin } => cmd_cache::output(&Job {
+             run,
+             cwd: ctx.input.current_dir().map(Path::new),
++            task: ctx.task.map(|t| t.id.as_str()),
+             stdin,
+             timeout: Duration::from_millis(
+                 number(opts, "timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS),
+diff --git a/src/state/cmd_cache.rs b/src/state/cmd_cache.rs
+index dd38487..372e95e 100644
+--- a/src/state/cmd_cache.rs
++++ b/src/state/cmd_cache.rs
+@@ -27,6 +27,9 @@ pub struct Job<'a> {
+     /// Shell command line.
+     pub run: &'a str,
+     pub cwd: Option<&'a Path>,
++    /// The background task a subagent line is drawn for: each task keeps
++    /// its own output, as its stdin describes that task alone.
++    pub task: Option<&'a str>,
+     /// The status line payload, passed on stdin.
+     pub stdin: &'a str,
+     /// Limit for a background run.
+@@ -42,9 +45,10 @@ struct Paths {
+     stdin: PathBuf,
+ }
+ 
+-fn paths(run: &str, cwd: Option<&Path>) -> Paths {
++fn paths(run: &str, cwd: Option<&Path>, task: Option<&str>) -> Paths {
+     let cwd = cwd.map(|c| c.to_string_lossy()).unwrap_or_default();
+-    let key = file_key(&format!("{run}\0{cwd}"));
++    let task = task.unwrap_or_default();
++    let key = file_key(&format!("{run}\0{cwd}\0{task}"));
+     let dir = dir().join("cmd");
+     Paths {
+         output: dir.join(format!("{key}.json")),
+@@ -129,6 +133,9 @@ fn refresh_in_background(job: &Job, p: &Paths) {
+     if let Some(cwd) = job.cwd {
+         args.extend(["--cwd".as_ref(), cwd.as_os_str()]);
+     }
++    if let Some(task) = job.task {
++        args.extend(["--task".as_ref(), OsStr::new(task)]);
++    }
+     args.extend(["--".as_ref(), OsStr::new(job.run)]);
+     swr::spawn(&p.lock, &args);
+ }
+@@ -136,7 +143,7 @@ fn refresh_in_background(job: &Job, p: &Paths) {
+ /// The command's output for this render, from the store when there is a
+ /// usable one; a stale one triggers a background run.
+ pub fn output(job: &Job) -> Option<String> {
+-    let p = paths(job.run, job.cwd);
++    let p = paths(job.run, job.cwd, job.task);
+     match swr::lookup::<Option<String>>(&p.output, job.ttl_ms, MAX_STALE_MS) {
+         Lookup::Fresh(out) => out,
+         Lookup::Stale(out) => {
+@@ -165,8 +172,8 @@ pub fn output(job: &Job) -> Option<String> {
+ 
+ /// `ccline refresh-cmd`: run the command without a render's deadline, store
+ /// its output and release the lock.
+-pub fn refresh(run: &str, cwd: Option<&Path>, timeout: Duration) {
+-    let p = paths(run, cwd);
++pub fn refresh(run: &str, cwd: Option<&Path>, task: Option<&str>, timeout: Duration) {
++    let p = paths(run, cwd, task);
+     let stdin = std::fs::read_to_string(&p.stdin).unwrap_or_default();
+     // A command that is still too slow shows nothing rather than retrying
+     // on every render.
+@@ -197,6 +204,18 @@ mod tests {
+         assert_eq!(first_line(&"x".repeat(500)).unwrap().len(), MAX_CHARS);
+     }
+ 
++    #[test]
++    fn tasks_keep_their_own_output() {
++        let cwd = Some(Path::new("/w/app"));
++        let a = paths("date", cwd, None).output;
++        assert_eq!(a, paths("date", cwd, None).output);
++        // one subagent line's task never reads another's
++        assert_ne!(a, paths("date", cwd, Some("a1")).output);
++        assert_ne!(
++            paths("date", cwd, Some("a1")).output,
++            paths("date", cwd, Some("a2")).output
++        );
++    }
+     #[cfg(unix)]
+     #[test]
+     fn runs_with_the_payload_on_stdin() {
+diff --git a/src/statusline.rs b/src/statusline.rs
+index 3711002..e67fcee 100644
+--- a/src/statusline.rs
++++ b/src/statusline.rs
+@@ -222,7 +222,9 @@ fn context<'a>(input: &'a Input, registry: &'a Registry, frame: &Frame, theme: &
+ 
+ /// One line per background task, for `subagentStatusLine`, keyed by task
+ /// id. The width is the payload's `columns`, which already leaves out
+-/// Claude Code's own prefix.
++/// Claude Code's own prefix. A `cmd` on a task's line gets that task
++/// alone on stdin (`SubagentInput::one`) and keeps its output under the
++/// task's own cache entry, so tasks don't show each other's reading.
+ pub fn subagent_lines(
+     payload: &SubagentInput,
+     config: &Config,
+@@ -241,6 +243,12 @@ pub fn subagent_lines(
+         .map(|task| {
+             let input = task.input(payload);
+             let ctx = context(&input, registry, &frame, &theme).with_task(task);
++            let ctx = match &frame.commands {
++                Commands::Run { .. } => ctx.with_commands(Commands::Run {
++                    stdin: serde_json::to_string(&payload.one(task)).unwrap_or_default(),
++                }),
++                Commands::Show => ctx,
++            };
+             let spec = line_spec(&line, &ctx, &theme).0;
+             (task.id.clone(), layout::fit(&spec, width, &theme))
+         })
