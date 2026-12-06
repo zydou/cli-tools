@@ -1,8 +1,8 @@
 diff --git a/internal/gateway/route_events.go b/internal/gateway/route_events.go
-index 59539e0ce..e51909497 100644
+index 59539e0ce..a0f8c15aa 100644
 --- a/internal/gateway/route_events.go
 +++ b/internal/gateway/route_events.go
-@@ -64,6 +64,48 @@ type routeActivity struct {
+@@ -64,6 +64,50 @@ type routeActivity struct {
  	Failed   bool      `json:"failed,omitempty"`
  	Millis   int64     `json:"ms,omitempty"`
  	TTFT     int64     `json:"ttft_ms,omitempty"`
@@ -18,10 +18,12 @@ index 59539e0ce..e51909497 100644
 +	Error     string `json:"error,omitempty"`
 +	// local addition, the rest of it: the seat's identity and the try's
 +	// actuals, told whole so a status line never needs the gateway
-+	// changed again. ProviderKeyName matches the usage ledger's word for
-+	// the account or key that answered (its providerKeyName); SeatKind is
-+	// "account", "key" or "provider"; SeatUser is a provider seat's real
-+	// sign-in where its Who is only a label (Codex's own sign-in).
++	// changed again. ProviderKeyName is the seat as a message names it —
++	// an account by the name the user gave it (Weighed.shown, the same
++	// name the GUI shows), a key as its name — not the vendor's email it
++	// is stored by; SeatKind is "account", "key" or "provider"; SeatUser
++	// is a provider seat's real sign-in where its Who is only a label
++	// (Codex's own sign-in).
 +	ProviderKeyName string `json:"providerKeyName,omitempty"`
 +	SeatKind        string `json:"seatKind,omitempty"`
 +	SeatUser        string `json:"seatUser,omitempty"`
@@ -51,7 +53,7 @@ index 59539e0ce..e51909497 100644
  }
  
  // The phases a route is in.
-@@ -78,19 +120,37 @@ const (
+@@ -78,19 +122,37 @@ const (
  
  func activityOf(r *Route) routeActivity {
  	a := routeActivity{ID: strconv.FormatInt(r.ID, 36), Time: r.Time, Agent: r.Agent,
@@ -78,7 +80,7 @@ index 59539e0ce..e51909497 100644
  		for _, seat := range r.Order {
  			if seat.ID == tr.ID && seat.Model == tr.Model {
  				a.Provider = seat.Provider
-+				a.ProviderKeyName, a.SeatKind, a.SeatUser = seat.Who, seat.Kind, seat.User
++				a.ProviderKeyName, a.SeatKind, a.SeatUser = seat.shown(), seat.Kind, seat.User
  				break
  			}
  		}
@@ -91,7 +93,7 @@ index 59539e0ce..e51909497 100644
  		if a.TTFT > 0 {
  			a.Phase = phaseResponding
  		}
-@@ -103,6 +163,13 @@ func activityOf(r *Route) routeActivity {
+@@ -103,6 +165,13 @@ func activityOf(r *Route) routeActivity {
  		// one its agent canceled is no failure (usage.CanceledBy), as the
  		// Routing page and the usage log count it
  		a.Failed = (r.Status >= 400 || r.Error != "") && !usage.CanceledBy(r.Status, r.Error)
@@ -105,7 +107,7 @@ index 59539e0ce..e51909497 100644
  	}
  	return a
  }
-@@ -279,6 +346,20 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
+@@ -279,6 +348,20 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
  	t := &s.trace
  	beat := time.NewTicker(routeEventsBeat)
  	defer beat.Stop()
@@ -126,7 +128,7 @@ index 59539e0ce..e51909497 100644
  	rc := http.NewResponseController(w)
  	defer rc.SetWriteDeadline(time.Time{})
  	started := false
-@@ -345,6 +426,15 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
+@@ -345,6 +428,15 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
  			return
  		case <-s.streamsEnding():
  			return
