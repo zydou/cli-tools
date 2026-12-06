@@ -1,8 +1,8 @@
 diff --git a/internal/gateway/route_events.go b/internal/gateway/route_events.go
-index 59539e0ce..2eaffc400 100644
+index 59539e0ce..e51909497 100644
 --- a/internal/gateway/route_events.go
 +++ b/internal/gateway/route_events.go
-@@ -64,6 +64,16 @@ type routeActivity struct {
+@@ -64,6 +64,48 @@ type routeActivity struct {
  	Failed   bool      `json:"failed,omitempty"`
  	Millis   int64     `json:"ms,omitempty"`
  	TTFT     int64     `json:"ttft_ms,omitempty"`
@@ -16,31 +16,96 @@ index 59539e0ce..2eaffc400 100644
 +	ContentAt int64  `json:"contentAt,omitempty"`
 +	EstTok    int    `json:"estTok,omitempty"`
 +	Error     string `json:"error,omitempty"`
++	// local addition, the rest of it: the seat's identity and the try's
++	// actuals, told whole so a status line never needs the gateway
++	// changed again. ProviderKeyName matches the usage ledger's word for
++	// the account or key that answered (its providerKeyName); SeatKind is
++	// "account", "key" or "provider"; SeatUser is a provider seat's real
++	// sign-in where its Who is only a label (Codex's own sign-in).
++	ProviderKeyName string `json:"providerKeyName,omitempty"`
++	SeatKind        string `json:"seatKind,omitempty"`
++	SeatUser        string `json:"seatUser,omitempty"`
++	// The try's model actuals: what went out (Wire), the provider an
++	// aggregator said answered behind it (Upstream), and the reasoning
++	// level and service tier it was sent at.
++	Wire     string `json:"wire,omitempty"`
++	Upstream string `json:"upstream,omitempty"`
++	Effort   string `json:"effort,omitempty"`
++	Tier     string `json:"tier,omitempty"`
++	// The last failed try's rest: why it sits out and when it is back,
++	// the story of a fallback (Attempt > 1).
++	RestWhy   string     `json:"restWhy,omitempty"`
++	RestUntil *time.Time `json:"restUntil,omitempty"`
++	// The reply's counted tokens, the ledger's figures (Route.Usage of
++	// the last try): filled once the try is done, empty while it streams
++	// (EstTok is the running estimate then).
++	InTok      int `json:"inTok,omitempty"`
++	OutTok     int `json:"outTok,omitempty"`
++	CacheRead  int `json:"cacheRead,omitempty"`
++	CacheWrite int `json:"cacheWrite,omitempty"`
++	// The routing group's name and the rule that decided it, when the
++	// model resolved to a group (GroupRef), and the client that asked.
++	Group  string `json:"group,omitempty"`
++	Rule   int    `json:"rule,omitempty"`
++	Client string `json:"client,omitempty"`
  }
  
  // The phases a route is in.
-@@ -78,10 +88,12 @@ const (
+@@ -78,19 +120,37 @@ const (
  
  func activityOf(r *Route) routeActivity {
  	a := routeActivity{ID: strconv.FormatInt(r.ID, 36), Time: r.Time, Agent: r.Agent,
+-		Phase: phaseStarted, Attempt: len(r.Tries)}
 +		Session: r.Session, Kind: r.Kind, Sub: r.Sub, Bytes: r.Bytes, ContentAt: r.ContentAt, EstTok: r.EstTok,
- 		Phase: phaseStarted, Attempt: len(r.Tries)}
++		Client: r.Client, Phase: phaseStarted, Attempt: len(r.Tries)}
++	if r.Group != nil {
++		a.Group = r.Group.Name
++	}
++	if r.Rule != nil {
++		a.Rule = r.Rule.N
++	}
  	if n := len(r.Tries); n > 0 {
  		tr := r.Tries[n-1]
  		a.Model, a.Status, a.Millis, a.TTFT = cmp.Or(tr.Served, tr.Model), tr.Status, tr.Millis, cmp.Or(tr.TTFT, tr.firstMs)
 +		a.Error = tr.Error
++		a.Wire, a.Upstream, a.Effort, a.Tier = tr.Wire, tr.Upstream, tr.Effort, tr.Tier
  		a.Failed, a.Fallback, a.Phase = (tr.Error != "" || tr.Status >= 400) && !usage.CanceledBy(tr.Status, tr.Error), n > 1, phaseAttempt
  		// a try's ID is its seat's, which names an account or a key's
- 		// fingerprint: only the seat's provider is told
-@@ -103,6 +115,7 @@ func activityOf(r *Route) routeActivity {
+-		// fingerprint: only the seat's provider is told
++		// fingerprint: only the seat's provider is told upstream; the
++		// local addition tells the rest, matched by the usage ledger's
++		// word for it
+ 		for _, seat := range r.Order {
+ 			if seat.ID == tr.ID && seat.Model == tr.Model {
+ 				a.Provider = seat.Provider
++				a.ProviderKeyName, a.SeatKind, a.SeatUser = seat.Who, seat.Kind, seat.User
+ 				break
+ 			}
+ 		}
++		// the try before this one failed and rests: its story is the
++		// fallback's why
++		if n > 1 && r.Tries[n-2].Rest != nil {
++			rest := r.Tries[n-2].Rest
++			a.RestWhy, a.RestUntil = rest.Why, &rest.Until
++		}
+ 		if a.TTFT > 0 {
+ 			a.Phase = phaseResponding
+ 		}
+@@ -103,6 +163,13 @@ func activityOf(r *Route) routeActivity {
  		// one its agent canceled is no failure (usage.CanceledBy), as the
  		// Routing page and the usage log count it
  		a.Failed = (r.Status >= 400 || r.Error != "") && !usage.CanceledBy(r.Status, r.Error)
 +		a.Error = cmp.Or(a.Error, r.Error)
++		// the counted tokens of the try that answered, the ledger's
++		// figures; the last one is the billable one
++		if n := len(r.Usage); n > 0 {
++			u := r.Usage[n-1]
++			a.InTok, a.OutTok, a.CacheRead, a.CacheWrite = u.Input, u.Output, u.CacheRead, u.CacheWrite
++		}
  	}
  	return a
  }
-@@ -279,6 +292,20 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
+@@ -279,6 +346,20 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
  	t := &s.trace
  	beat := time.NewTicker(routeEventsBeat)
  	defer beat.Stop()
@@ -61,7 +126,7 @@ index 59539e0ce..2eaffc400 100644
  	rc := http.NewResponseController(w)
  	defer rc.SetWriteDeadline(time.Time{})
  	started := false
-@@ -345,6 +372,15 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
+@@ -345,6 +426,15 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
  			return
  		case <-s.streamsEnding():
  			return
@@ -78,7 +143,7 @@ index 59539e0ce..2eaffc400 100644
  		case <-beat.C:
  			checked = time.Time{}
 diff --git a/internal/gateway/route_events_test.go b/internal/gateway/route_events_test.go
-index b75196a27..9ef5fb81d 100644
+index b75196a27..418189baf 100644
 --- a/internal/gateway/route_events_test.go
 +++ b/internal/gateway/route_events_test.go
 @@ -187,9 +187,11 @@ func mustActivity(t *testing.T, scan *bufio.Scanner) routeActivityEvent {
@@ -88,11 +153,11 @@ index b75196a27..9ef5fb81d 100644
 -// two requests of one session apart, and nothing of their session,
 -// folder, account or error; a key turned off ends its stream; a cursor
 -// too old, or from before a restart, is told to take a snapshot.
-+// two requests of one session apart, and nothing of their folder,
-+// account or email; the session, the subagent it is of and the try's
-+// error are told on purpose (the status line follows them); a key turned
-+// off ends its stream; a cursor too old, or from before a restart, is
-+// told to take a snapshot.
++// two requests of one session apart, and nothing of their folder;
++// the session, the subagent it is of, the seat's account, the try's
++// error and its actuals are told on purpose (the status line follows
++// them); a key turned off ends its stream; a cursor too old, or from
++// before a restart, is told to take a snapshot.
  func TestRouteEventsReplayAndRevocation(t *testing.T) {
  	fresh(t)
  	was := routeEventsRecheck
@@ -101,25 +166,32 @@ index b75196a27..9ef5fb81d 100644
  	cursor := activitySnapshot(t, srv.URL, key).Cursor
  	for i := 0; i < 2; i++ {
 -		r := s.trace.begin(Route{Time: time.Now(), Agent: "codex", Session: "private-session", Folder: "private-folder",
-+		r := s.trace.begin(Route{Time: time.Now(), Agent: "codex", Session: "its-session", Sub: "its-agent", Folder: "private-folder",
- 			Model: "m", Order: []Weighed{{ID: "private-account", Who: "private-email", Provider: "p", Model: "m"}}})
- 		s.trace.update(r, func(r *Route) { r.Tries = []Try{{ID: "private-account", Model: "m", Start: time.Now()}} })
+-			Model: "m", Order: []Weighed{{ID: "private-account", Who: "private-email", Provider: "p", Model: "m"}}})
+-		s.trace.update(r, func(r *Route) { r.Tries = []Try{{ID: "private-account", Model: "m", Start: time.Now()}} })
 -		s.trace.update(r, func(r *Route) { r.Done, r.Status, r.Error = true, 500, "private-error" })
++		r := s.trace.begin(Route{Time: time.Now(), Agent: "codex", Session: "its-session", Sub: "its-agent", Folder: "private-folder",
++			Model: "m", Order: []Weighed{{ID: "its-seat", Who: "its-key", Kind: "key", Provider: "p", Model: "m"}}})
++		s.trace.update(r, func(r *Route) { r.Tries = []Try{{ID: "its-seat", Model: "m", Start: time.Now()}} })
 +		s.trace.update(r, func(r *Route) { r.Done, r.Status, r.Error = true, 500, "its-error" })
  	}
  	res := activityStream(t, srv.URL, key, cursor)
  	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/event-stream" {
-@@ -223,6 +225,9 @@ func TestRouteEventsReplayAndRevocation(t *testing.T) {
+@@ -223,6 +225,14 @@ func TestRouteEventsReplayAndRevocation(t *testing.T) {
  			if !ev.Route.Failed || ev.Route.Status != 500 || ev.Active != 0 || ev.Route.Provider != "p" {
  				t.Fatal(ev)
  			}
 +			if ev.Route.Sub != "its-agent" {
 +				t.Fatalf("the subagent was not told: %s", b)
 +			}
++			// the seat's identity is told, matched by the usage
++			// ledger's word for it
++			if ev.Route.ProviderKeyName != "its-key" || ev.Route.SeatKind != "key" {
++				t.Fatalf("the seat was not told: %s", b)
++			}
  		}
  	}
  	if len(ids) != 2 {
-@@ -346,7 +351,7 @@ func TestRouteEventsLiveFallback(t *testing.T) {
+@@ -346,7 +356,7 @@ func TestRouteEventsLiveFallback(t *testing.T) {
  		go func() {
  			req, _ := http.NewRequest("POST", srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"group/g","stream":true,"messages":[{"role":"user","content":"private-prompt"}]}`))
  			req.Header.Set("Authorization", "Bearer "+Token)
@@ -128,7 +200,7 @@ index b75196a27..9ef5fb81d 100644
  			res, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
  			if err == nil {
  				_, err = io.Copy(io.Discard, res.Body)
-@@ -398,3 +403,39 @@ func TestRouteEventsLiveFallback(t *testing.T) {
+@@ -398,3 +408,39 @@ func TestRouteEventsLiveFallback(t *testing.T) {
  		}
  	}
  }
@@ -169,10 +241,10 @@ index b75196a27..9ef5fb81d 100644
 +	}
 +}
 diff --git a/internal/gateway/trace.go b/internal/gateway/trace.go
-index ac624c10e..d6dad51cb 100644
+index 04f8a962f..701e542a7 100644
 --- a/internal/gateway/trace.go
 +++ b/internal/gateway/trace.go
-@@ -184,6 +184,9 @@ type Route struct {
+@@ -186,6 +186,9 @@ type Route struct {
  	Bytes     int64 `json:"bytes,omitempty"`
  	ContentAt int64 `json:"contentAt,omitempty"`
  	EstTok    int   `json:"estTok,omitempty"`
@@ -182,7 +254,7 @@ index ac624c10e..d6dad51cb 100644
  	// Held: the file name, in HeldDir, of the report saved of a request
  	// magpie held too long before routing it and stopped (giveUp)
  	Held string `json:"held,omitempty"`
-@@ -779,6 +782,9 @@ type trace struct {
+@@ -800,6 +803,9 @@ type trace struct {
  	totals Totals
  	// activity is the route-events feed's last changes (route_events.go)
  	activity routeActivityLog
@@ -192,7 +264,7 @@ index ac624c10e..d6dad51cb 100644
  	// bodies are the last requests' masked bodies, for their prompts'
  	// text (PromptText): in memory only, never in the history
  	bodies []keptBody
-@@ -1051,6 +1057,7 @@ func (t *trace) update(r *Route, f func(r *Route)) {
+@@ -1119,6 +1125,7 @@ func (t *trace) update(r *Route, f func(r *Route)) {
  // output tokens. Each write wakes the pages waiting, which gather a
  // moment before they read (traceGather), so a stream's many writes reach
  // a page a few times a second, and the last before a pause is not lost.
@@ -200,7 +272,7 @@ index ac624c10e..d6dad51cb 100644
  func (t *trace) liveBytes(rt *Route, bytes, contentAt int64, est int) {
  	if rt == nil {
  		return
-@@ -1059,7 +1066,33 @@ func (t *trace) liveBytes(rt *Route, bytes, contentAt int64, est int) {
+@@ -1127,7 +1134,33 @@ func (t *trace) liveBytes(rt *Route, bytes, contentAt int64, est int) {
  	rt.Bytes, rt.ContentAt, rt.EstTok = bytes, contentAt, est
  	t.changed()
  	rt.Seq = t.seq
