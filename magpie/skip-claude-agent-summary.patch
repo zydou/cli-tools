@@ -1,0 +1,67 @@
+diff --git a/internal/gateway/codex_titles.go b/internal/gateway/codex_titles.go
+index 8885cea50..b5fa1c83c 100644
+--- a/internal/gateway/codex_titles.go
++++ b/internal/gateway/codex_titles.go
+@@ -932,6 +932,12 @@ func (s *Server) answeredHere(r *http.Request, from provider.Protocol, body []by
+ 	usage.Saw(agentOf(r))
+ 	metadata := requestSessionMetadata(r.Header, body)
+ 	kind := requestCallKind(r.Header, metadata)
++	// local addition (cli-tools/magpie): a Claude Code helper that names
++	// itself nowhere is recorded as the inferred kind its content says
++	// (a progress summary answered here, agent_summary_inferred)
++	if kind == "" {
++		kind = inferredKind(r, from, body)
++	}
+ 	model := modelOf(body)
+ 	seat := Weighed{ID: "magpie", Provider: "magpie", Name: "magpie", Who: who, Kind: "provider", Model: model}
+ 	by := callerOf(r) // as it is recorded: another magpie's agent by its own name
+diff --git a/internal/gateway/gateway.go b/internal/gateway/gateway.go
+index 848c696de..cffe6fa26 100644
+--- a/internal/gateway/gateway.go
++++ b/internal/gateway/gateway.go
+@@ -3141,6 +3141,14 @@ func (s *Server) handle(from provider.Protocol) http.HandlerFunc {
+ 				}
+ 			}
+ 		}
++		// local addition (cli-tools/magpie): Claude Code's sub-agent
++		// progress summaries are display-only, and each carries the
++		// sub-agent's whole conversation for a 3-5 word label; answer
++		// them here, sending nothing
++		if from == provider.Anthropic && claudeCodeAsks(r) && agentSummaryAsk(body) {
++			s.answerAgentSummary(w, r, body)
++			return
++		}
+ 		// kept from here: a title, a compaction or another ask magpie
+ 		// answers above isn't the agent's request
+ 		s.serveAgent(w, withAsSent(r, asSent), from, body)
+diff --git a/internal/gateway/observe.go b/internal/gateway/observe.go
+index c602b8734..2cd53b0d8 100644
+--- a/internal/gateway/observe.go
++++ b/internal/gateway/observe.go
+@@ -120,6 +120,26 @@ func agentSummaryAsk(body []byte) bool {
+ 	return strings.HasPrefix(ask, "Describe your ") && strings.Contains(ask, " in 3-5 words")
+ }
+ 
++// agentSummarySkippedText is what Claude Code shows as a sub-agent's
++// progress when its summary is answered here: short, as it asks (3-5 words).
++const agentSummarySkippedText = "Magpie skips AgentSummary to save tokens"
++
++// answerAgentSummary answers one of Claude Code's sub-agent progress
++// summaries itself, in the Messages API, whole or as a stream as the
++// request asked (writeLocalText), and sends nothing: the summary is only
++// a label in Claude Code's UI, while the request carries the sub-agent's
++// whole conversation every few seconds (agentSummaryAsk).
++func (s *Server) answerAgentSummary(w http.ResponseWriter, r *http.Request, body []byte) {
++	req, err := parseAnthropic(body)
++	if err != nil {
++		writeError(w, provider.Anthropic, 400, err.Error())
++		return
++	}
++	s.answeredHere(r, provider.Anthropic, body, "Progress summary skipped",
++		"Claude Code progress summaries are skipped by magpie: answered with a fixed line, sent nowhere",
++		func() { writeLocalText(w, provider.Anthropic, req, agentSummarySkippedText) })
++}
++
+ func (o *observed) end(call Call, millis int64) {
+ 	if o == nil {
+ 		return

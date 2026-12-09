@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Apply route-events-verbose.patch.
+# Apply this deployment's magpie patches.
+#
+# route-events-verbose.patch
 #
 # magpie's route-events feed is anonymous by upstream design (#3387): its
 # routeActivity carries no session id, and a reply's running bytes/token
@@ -14,6 +16,23 @@
 # existing privacy assertions (private-account/email/folder/error) keep
 # passing while the session itself is told on purpose.
 #
+# skip-claude-agent-summary.patch
+#
+# Claude Code asks a model for a sub-agent's progress ("Describe your most
+# recent action in 3-5 words") every few seconds of a sub-agent's run,
+# with the sub-agent's whole conversation, for a label in its UI only. The
+# patch answers those requests in the gateway itself with a fixed line
+# ("Summary is skipped by magpie"), in the Messages API exactly as Claude
+# Code reads a reply (whole or streamed), and sends nothing upstream, so
+# the quota is kept. The request is still recorded in the usage ledger and
+# the Routing page as the AgentSummary it is (agent_summary_inferred),
+# answered by magpie and rejected. Claude Code only: the request must be
+# an Anthropic Messages one from Claude Code's own headers, so Codex and
+# other agents are untouched. No setting: this deployment always skips
+# them. The patch touches the gateway's request entry (gateway.go), the
+# AgentSummary detector (observe.go), and answeredHere's kind fallback
+# (codex_titles.go).
+#
 # The tests run here, not in the workflow: a patched tree that isn't
 # upstream's is exactly the tree a regression hides in, and the step
 # this script ends in gates the build — a red here publishes nothing.
@@ -23,11 +42,17 @@
 # cap above it).
 set -euo pipefail
 
-if ! git apply --check ../magpie/route-events-verbose.patch; then
-  echo "::error::magpie/route-events-verbose.patch does not apply — upstream route_events.go, trace.go or route_events_test.go drifted. Re-generate the patch or drop it."
-  exit 1
-fi
-git apply ../magpie/route-events-verbose.patch
+apply() {
+  local patch=$1 drifted=$2
+  if ! git apply --check "../magpie/$patch"; then
+    echo "::error::magpie/$patch does not apply — upstream $drifted drifted. Re-generate the patch or drop it."
+    exit 1
+  fi
+  git apply "../magpie/$patch"
+}
+
+apply route-events-verbose.patch "route_events.go, trace.go or route_events_test.go"
+apply skip-claude-agent-summary.patch "gateway.go, observe.go or codex_titles.go"
 
 echo "::group::go vet"
 CGO_ENABLED=0 go vet -tags nogui,grpcnotrace ./...
