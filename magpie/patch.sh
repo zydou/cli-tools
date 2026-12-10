@@ -33,6 +33,27 @@
 # AgentSummary detector (observe.go), and answeredHere's kind fallback
 # (codex_titles.go).
 #
+# redact-aliases.patch
+#
+# A masked word (Settings.RedactWords) may go to a vendor as a stand-in
+# word of the user's choosing instead of a {{TERM_…}} placeholder, and
+# comes back as written: the stand-in is registered in redact's
+# values/shapes exactly as a made-up key is, so Restore and the streaming
+# writer put it back with no new path. TERM only — keys and personal data
+# keep their placeholders and made-up keys. Fail-closed throughout: a
+# stand-in another value already goes as, a stand-in that isn't a plain
+# token, or a word holding a quote/backslash/control character (which
+# Restore would put back raw into tool-call JSON) sends the word as its
+# placeholder, never as written. Configured by hand in settings.json as
+# "redactAliases": {"<word>": "<stand-in>"} — no GUI row, not in
+# settingsapi.Keys (the CLI parity guard wants every Key page-sent, as
+# with RedactRules), retained by Merge like RedactRules; saveOwn checks
+# the table (CheckAliases). The patch touches redact's put and Preview,
+# the settings field and its save check, the masking options, a masking
+# Set import (which carries no stand-ins, so clears them), and the GUI
+# keep test (which must hold a stand-in's source word or the save it
+# makes is refused).
+#
 # The tests run here, not in the workflow: a patched tree that isn't
 # upstream's is exactly the tree a regression hides in, and the step
 # this script ends in gates the build — a red here publishes nothing.
@@ -53,6 +74,7 @@ apply() {
 
 apply route-events-verbose.patch "route_events.go, trace.go or route_events_test.go"
 apply skip-claude-agent-summary.patch "gateway.go, observe.go or codex_titles.go"
+apply redact-aliases.patch "redact.go, alias.go, settings.go (settings or masking), masking.go, set.go, settingsapi.go or settings_keep_test.go"
 
 echo "::group::go vet"
 CGO_ENABLED=0 go vet -tags nogui,grpcnotrace ./...
