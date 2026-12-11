@@ -48,7 +48,10 @@
 # "redactAliases": {"<word>": "<stand-in>"} — no GUI row, not in
 # settingsapi.Keys (the CLI parity guard wants every Key page-sent, as
 # with RedactRules), retained by Merge like RedactRules; saveOwn checks
-# the table (CheckAliases). The patch touches redact's put and Preview,
+# the table (CheckAliases), except a stand-in whose word was taken out
+# of RedactWords on the page: kept but dormant, so deleting a word
+# there never blocks the save. The patch touches
+# redact's put and Preview,
 # the settings field and its save check, the masking options, a masking
 # Set import (which carries no stand-ins, so clears them), and the GUI
 # keep test (which must hold a stand-in's source word or the save it

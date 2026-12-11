@@ -1,5 +1,5 @@
 diff --git a/internal/gui/settings_keep_test.go b/internal/gui/settings_keep_test.go
-index 389afaa93..d226a335b 100644
+index fe698ed56..f44ae4b30 100644
 --- a/internal/gui/settings_keep_test.go
 +++ b/internal/gui/settings_keep_test.go
 @@ -160,6 +160,8 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
@@ -38,10 +38,10 @@ index 7d8c3a16f..b2e928340 100644
  		st.RedactRules = nil
 diff --git a/internal/redact/alias.go b/internal/redact/alias.go
 new file mode 100644
-index 000000000..f7acb7c5c
+index 000000000..a0ca43ca3
 --- /dev/null
 +++ b/internal/redact/alias.go
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,178 @@
 +package redact
 +
 +import (
@@ -153,9 +153,13 @@ index 000000000..f7acb7c5c
 +
 +// CheckAliases tidies the alias table (the words trimmed, the empty
 +// dropped) and says what is wrong with one that can't be used: a stand-in
-+// too short or not a plain token, one that is a masked word itself, a word
-+// that is no masked word, or two words told apart wrongly. It mirrors
-+// CheckRules.
++// too short or not a plain token, one that is a masked word itself, or two
++// words told apart wrongly. It mirrors CheckRules. An entry whose word is
++// no masked word is not refused: the Settings page edits the word list
++// while this table is settings.json's alone, so a save must not fail for
++// a stand-in left when its word was taken out there. It is kept as
++// written and stays dormant — aliasPut fires only on a TERM span, which
++// only a masked word makes — until the word is put back.
 +func CheckAliases(words []string, anyCase bool, in map[string]string) (map[string]string, error) {
 +	if len(in) == 0 {
 +		return nil, nil
@@ -179,6 +183,12 @@ index 000000000..f7acb7c5c
 +		if word == "" && as == "" {
 +			continue
 +		}
++		if !isWord(word) {
++			// dormant (see CheckAliases): kept unchecked, and never
++			// fires while the word is unmasked
++			out[word] = as
++			continue
++		}
 +		if word == "" || as == "" {
 +			return nil, fmt.Errorf("a word stand-in names a word and its stand-in, not %q for %q", word, as)
 +		}
@@ -190,9 +200,6 @@ index 000000000..f7acb7c5c
 +		}
 +		if strings.EqualFold(as, word) {
 +			return nil, fmt.Errorf("a word's stand-in is the word itself: %q", word)
-+		}
-+		if !isWord(word) {
-+			return nil, fmt.Errorf("a stand-in for %q, which is not a masked word", word)
 +		}
 +		if isWord(as) {
 +			// it would be masked as a word itself, and put back as this one
@@ -215,10 +222,10 @@ index 000000000..f7acb7c5c
 +}
 diff --git a/internal/redact/alias_test.go b/internal/redact/alias_test.go
 new file mode 100644
-index 000000000..9a69d7a4c
+index 000000000..040718cbf
 --- /dev/null
 +++ b/internal/redact/alias_test.go
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,254 @@
 +package redact
 +
 +import (
@@ -330,7 +337,6 @@ index 000000000..9a69d7a4c
 +		{"stand-in too short", false, map[string]string{"AlphaWordOne": "abc"}},
 +		{"stand-in is the word", false, map[string]string{"AlphaWordOne": "alphaWordOne"}},
 +		{"stand-in is another masked word", false, map[string]string{"AlphaWordOne": "BetaWordTwo"}},
-+		{"word is not masked", false, map[string]string{"DeltaWordFour": "standinalphaone"}},
 +		{"two words, one stand-in", false, map[string]string{"AlphaWordOne": "sharedstandin", "BetaWordTwo": "SharedStandin"}},
 +		{"sources differ only in case", true, map[string]string{"AlphaWordOne": "standinalphaone", "ALPHAWORDONE": "standinalphaother"}},
 +		{"placeholder-shaped stand-in", false, map[string]string{"AlphaWordOne": "TERM_abcdefgh"}},
@@ -347,6 +353,17 @@ index 000000000..9a69d7a4c
 +	out, err := CheckAliases(words, false, map[string]string{" AlphaWordOne ": " standinalphaone "})
 +	if err != nil || !reflect.DeepEqual(out, map[string]string{"AlphaWordOne": "standinalphaone"}) {
 +		t.Fatalf("good table: %v, %v", out, err)
++	}
++	// A stand-in whose word was taken out of the word list is kept, not
++	// refused: the page edits the list, this table is settings.json's
++	// alone, and a save must not fail for the leftover. Dormant, it is
++	// not checked further either.
++	out, err = CheckAliases(words, false, map[string]string{
++		"DeltaWordFour": "ab",
++		"AlphaWordOne":  "standinalphaone",
++	})
++	if err != nil || !reflect.DeepEqual(out, map[string]string{"DeltaWordFour": "ab", "AlphaWordOne": "standinalphaone"}) {
++		t.Fatalf("dormant stand-in: %v, %v", out, err)
 +	}
 +	if out, err := CheckAliases(words, false, nil); err != nil || out != nil {
 +		t.Fatalf("empty table: %v, %v; want nil, nil", out, err)
@@ -505,7 +522,7 @@ index feef33bbd..9e098baa8 100644
  			return standInOf(v) // a user name's made-up name (shape.go)
  		}
 diff --git a/internal/settings/settings.go b/internal/settings/settings.go
-index 6141a37e6..6ee87c172 100644
+index 892da6533..d23af2c83 100644
 --- a/internal/settings/settings.go
 +++ b/internal/settings/settings.go
 @@ -360,8 +360,14 @@ type Settings struct {
@@ -525,7 +542,7 @@ index 6141a37e6..6ee87c172 100644
  	// RedactActions is what is done with a value of a kind (redact.Hit's
  	// Kind: API_KEY, EMAIL, a rule's own…) other than masking it, where
  	// the user chose: redact.Warn sends it as written and records it,
-@@ -3621,6 +3627,11 @@ func saveOwn(s Settings, recording, reads bool) error {
+@@ -3630,6 +3636,11 @@ func saveOwn(s Settings, recording, reads bool) error {
  		return err
  	}
  	s.RedactRules = rules
@@ -538,7 +555,7 @@ index 6141a37e6..6ee87c172 100644
  		return err
  	}
 diff --git a/internal/settingsapi/settingsapi.go b/internal/settingsapi/settingsapi.go
-index 4eb13ba97..676c8d00a 100644
+index 821643ffd..508acdba9 100644
 --- a/internal/settingsapi/settingsapi.go
 +++ b/internal/settingsapi/settingsapi.go
 @@ -216,6 +216,12 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
