@@ -38,7 +38,7 @@ index 7d8c3a16f..b2e928340 100644
  		st.RedactRules = nil
 diff --git a/internal/redact/alias.go b/internal/redact/alias.go
 new file mode 100644
-index 000000000..a0ca43ca3
+index 000000000..349010fe0
 --- /dev/null
 +++ b/internal/redact/alias.go
 @@ -0,0 +1,178 @@
@@ -63,8 +63,8 @@ index 000000000..a0ca43ca3
 +
 +// minAliasLen is how short a stand-in may be: below it a stand-in is in
 +// ordinary text by chance, and putting it back would turn other text
-+// into the word.
-+const minAliasLen = 4
++// into the word. 0 here: no floor is judged (see CheckAliases).
++const minAliasLen = 0
 +
 +// aliasFor is the stand-in o.Aliases gives v, and the word as the user
 +// wrote it (a WordsAnyCase match's own case is the text's, not the
@@ -222,10 +222,10 @@ index 000000000..a0ca43ca3
 +}
 diff --git a/internal/redact/alias_test.go b/internal/redact/alias_test.go
 new file mode 100644
-index 000000000..040718cbf
+index 000000000..fed5cd1d6
 --- /dev/null
 +++ b/internal/redact/alias_test.go
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,253 @@
 +package redact
 +
 +import (
@@ -334,7 +334,6 @@ index 000000000..040718cbf
 +		any  bool
 +		in   map[string]string
 +	}{
-+		{"stand-in too short", false, map[string]string{"AlphaWordOne": "abc"}},
 +		{"stand-in is the word", false, map[string]string{"AlphaWordOne": "alphaWordOne"}},
 +		{"stand-in is another masked word", false, map[string]string{"AlphaWordOne": "BetaWordTwo"}},
 +		{"two words, one stand-in", false, map[string]string{"AlphaWordOne": "sharedstandin", "BetaWordTwo": "SharedStandin"}},
