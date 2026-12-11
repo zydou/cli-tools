@@ -260,13 +260,6 @@
     "upstream": "tree-sitter/tree-sitter",
     "repo": "zydou/tree-sitter-binary"
   },
-  "magpie": {
-    "type": "golang",
-    "goversion": "~1.26",
-    "ldflags": "-s -w",
-    "upstream": "yetone/magpie",
-    "repo": "zydou/magpie-binary"
-  },
   "ccline": {
     "bin": "ccometixline",
     "type": "rust",
