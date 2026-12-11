@@ -12,7 +12,7 @@ The repo is driven entirely by CI. There is no local build/test loop — changes
 
 ### Build manifest: `build.json`
 
-The single source of truth for what gets built: **24 tools, all enabled** (21 `rust`, 3 `golang`). No tool is currently `disabled`.
+The single source of truth for what gets built: **23 tools, all enabled** (20 `rust`, 3 `golang`). No tool is currently `disabled`.
 
 Each key is a tool name with:
 
@@ -25,7 +25,7 @@ Each key is a tool name with:
 - `target_*`: booleans per target triple. Every enabled rust tool builds all 6 except `telemt`, which is Linux-only; the field is what controls it.
 - `disabled`: set to `true` to skip a tool without removing its config. Still honored by `scheduler.py`, but unused as of now.
 
-**Enabled tools:** delta, dua, gitui, gopls, igrep, lessi, lsd, macchina, mdcat, onefetch, repgrep, rust-analyzer, ryl, taplo, telemt, texlab, tokei, tree-sitter, zizmor.
+**Enabled tools:** delta, dua, gitui, gopls, igrep, lessi, lsd, macchina, mdcat, onefetch, repgrep, rust-analyzer, ryl, taplo, telemt, texlab, tokei, tree-sitter.
 
 ### Scheduler: `scheduler.py`
 
@@ -97,4 +97,4 @@ There is no local build harness. The Python scripts (`scheduler.py`, `uploader.p
 - `build-go.yml` passes `GORELEASER_CURRENT_TAG` on tag releases because upstream tags like `gopls/v0.23.0-pre.2` contain a slash and are not valid semver, which breaks goreleaser's checksum file path.
 - `dispatch_go` builds all 4 targets in one workflow run regardless of which are stale, so a single missing target costs a full rebuild.
 - The `macos-26-intel` runner is listed in `build-rust.yml`'s `runner` choices but is never selected by `scheduler.py` — it is only for manual runs.
-- `zizmor` (1.97.0), `ryl` (1.99.0) and `repgrep` (1.96.0) upstream ship a `rust-toolchain.toml` pinning a specific version. That pin outranks the `stable` that `build-rust.yml` installs, so those three tools build on the pinned toolchain, not stable. It is harmless: every Linux target runs through `cross`, which does `rustup target add` for whichever toolchain rustup resolves, and each macOS target builds natively on a runner whose host triple equals the build target. Do not delete the pin in a `patch.sh` — it is what upstream CI itself uses.
+- `ryl` (1.99.0) and `repgrep` (1.96.0) upstream ship a `rust-toolchain.toml` pinning a specific version. That pin outranks the `stable` that `build-rust.yml` installs, so those two tools build on the pinned toolchain, not stable. It is harmless: every Linux target runs through `cross`, which does `rustup target add` for whichever toolchain rustup resolves, and each macOS target builds natively on a runner whose host triple equals the build target. Do not delete the pin in a `patch.sh` — it is what upstream CI itself uses.
