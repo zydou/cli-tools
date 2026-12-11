@@ -24,6 +24,7 @@ Each key is a tool name with:
 - `ldflags` / `goversion` (golang): Go build ldflags and minimum Go version
 - `target_*`: booleans per target triple. Every enabled rust tool builds all 6 except `telemt`, which is Linux-only; the field is what controls it.
 - `disabled`: set to `true` to skip a tool without removing its config. Still honored by `scheduler.py`, but unused as of now.
+- `nightly`: optional, defaults to `false`. Set to `true` to enable nightly builds for a tool; absent or `false` means the tool is tag-only and only its latest tag is built automatically. No tool currently sets it, so every tool is tag-only by default.
 
 **Enabled tools:** delta, dua, gitui, gopls, igrep, lessi, lsd, macchina, mdcat, onefetch, repgrep, rust-analyzer, ryl, taplo, telemt, texlab, tokei, tree-sitter.
 
@@ -32,7 +33,7 @@ Each key is a tool name with:
 Runs on a cron (`0 8 * * *`) via `.github/workflows/scheduler.yml`, and also on every push to `main` that touches `build.json`, `scheduler.py`, or the workflow file itself. For each enabled tool it:
 
 1. Queries the upstream repo's HEAD commit via GitHub API.
-2. **nightly** — parses the sub-repo's `nightly` release body into a per-target record of which upstream commit each target was built from (written by `uploader.py`; asset filenames carry no commit hash). Dispatches builds only for targets whose recorded commit differs from HEAD, with `ref=HEAD` and `release=nightly`.
+2. **nightly** (opt-in, off by default) — only for tools whose `build.json` entry sets `nightly: true`. Parses the sub-repo's `nightly` release body into a per-target record of which upstream commit each target was built from (written by `uploader.py`; asset filenames carry no commit hash). Dispatches builds only for targets whose recorded commit differs from HEAD, with `ref=HEAD` and `release=nightly`.
 3. **tag** — normalizes every upstream tag through the `TAG_RULES` table, keeps the highest semver, and dispatches the missing per-target assets with `ref=tag_sha` and `release=normalized_name`.
 
 `TAG_RULES` holds one entry per non-standard tag scheme — `mdcat` (`mdcat-1.2.3` → `v1.2.3`), `rust-analyzer` (`2026-09-04` → `2026-09-04`), `taplo` (bare `1.2.3` → `v1.2.3`), `gopls` (`gopls/v0.23.0` → `v0.23.0`) — plus a `_default` rule (`v?(\d+\.\d+\.\d+)` → `v1.2.3`). A tool tagged `v1.2.3` needs no entry.
@@ -65,7 +66,7 @@ There are no per-tool READMEs. Only tools with build customization have a direct
 
 ### Add a new tool
 
-1. Add an entry to `build.json` with the right `type`, `upstream`, `bin`, `build_args`, target booleans, and `repo`. Keys are ordered alphabetically; inner keys follow `bin, type, build_args, target_*, upstream, repo` (`disabled` first when present).
+1. Add an entry to `build.json` with the right `type`, `upstream`, `bin`, `build_args`, target booleans, and `repo` (plus `nightly: true` only if the tool should build nightly — nightly is off by default). Keys are ordered alphabetically; inner keys follow `bin, type, build_args, target_*, upstream, repo` (`disabled`/`nightly` first when present).
 2. Create the sub-repo: `gh repo create zydou/<tool>-binary --public --add-readme --description "Nightly cross-compiled builds of <tool>"`, then replace the default README with the standard template (copy any existing `zydou/*-binary` README and swap the tool name).
 3. For Go tools, add a `<tool>/.goreleaser.yaml` (see `gopls/.goreleaser.yaml`).
 4. For Rust tools needing a patch, add `<tool>/patch.sh` (plus the `.patch` files it applies). No workflow change — `build-rust.yml`'s single Apply patch step picks it up.

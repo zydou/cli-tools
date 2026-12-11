@@ -7,11 +7,12 @@ Runs on cron and on every push to main that touches build.json /
 scheduler.py / scheduler.yml. For each enabled tool in build.json:
 
 1. Fetch upstream HEAD commit.
-2. For the per-tool sub-repo, parse the `nightly` release body into a
-   per-target record of the upstream commit each target was built from
-   (written by uploader.py — asset filenames carry no commit hash).
-   Dispatch builds only for targets whose recorded commit differs from
-   HEAD, with `ref=HEAD` and `release=nightly`.
+2. Nightly (opt-in per tool: only when build.json sets `"nightly": true`;
+   absent or false means tag-only). For the per-tool sub-repo, parse the
+   `nightly` release body into a per-target record of the upstream commit
+   each target was built from (written by uploader.py — asset filenames
+   carry no commit hash). Dispatch builds only for targets whose recorded
+   commit differs from HEAD, with `ref=HEAD` and `release=nightly`.
 3. Fetch upstream tags, normalize each one through the per-tool
    TAG_RULES table. For tags that pass the whitelist and whose
    release is not yet in the sub-repo, and whose commit differs
@@ -56,7 +57,8 @@ class Github:
         while True:
             res = requests.get(
                 f"https://api.github.com/repos/{self.repo}/{path}?per_page={per_page}&page={page}",
-                headers=HEADERS, timeout=30,
+                headers=HEADERS,
+                timeout=30,
             )
             res.raise_for_status()
             chunk = res.json()
@@ -70,7 +72,8 @@ class Github:
         print(f"Fetching commit for {self.repo}@{ref}")
         res = requests.get(
             f"https://api.github.com/repos/{self.repo}/commits/{ref}",
-            headers=HEADERS, timeout=30,
+            headers=HEADERS,
+            timeout=30,
         )
         res.raise_for_status()
         return res.json()["sha"]
@@ -113,14 +116,17 @@ class Github:
         for tag in self.get_tags():
             if tag["name"] == tag_name:
                 return tag["commit"]["sha"]
-        raise KeyError(f"tag {tag_name!r} not found in {self.repo}")
+        msg = f"tag {tag_name!r} not found in {self.repo}"
+        raise KeyError(msg)
 
     def trigger_workflow(self, workflow: str, inputs: dict) -> int:
         print(f"Triggering workflow for {inputs['name']}-{inputs.get('target')} ({inputs.get('release')})")
         api = f"https://api.github.com/repos/{self.repo}/actions/workflows/{workflow}.yml/dispatches"
         res = requests.post(
-            api, headers=HEADERS,
-            json={"ref": "main", "inputs": inputs}, timeout=30,
+            api,
+            headers=HEADERS,
+            json={"ref": "main", "inputs": inputs},
+            timeout=30,
         )
         assert res.status_code == 204, f"Failed to trigger workflow: {res.text}"
         return res.status_code
@@ -130,23 +136,23 @@ class Github:
 
 RUST_TARGETS = [
     # (target_triple, build_args_suffix, runner, cross)
-    ("x86_64-unknown-linux-musl",     "x86_64-unknown-linux-musl",     "ubuntu-latest",    True),
-    ("x86_64-unknown-linux-gnu",      "x86_64-unknown-linux-gnu",      "ubuntu-latest",    True),
-    ("aarch64-unknown-linux-musl",    "aarch64-unknown-linux-musl",    "ubuntu-latest",    True),
-    ("aarch64-unknown-linux-gnu",     "aarch64-unknown-linux-gnu",     "ubuntu-latest",    True),
-    ("x86_64-apple-darwin",           "x86_64-apple-darwin",           "macos-15-intel",   False),
-    ("aarch64-apple-darwin",          "aarch64-apple-darwin",          "macos-latest",     False),
+    ("x86_64-unknown-linux-musl", "x86_64-unknown-linux-musl", "ubuntu-latest", True),
+    ("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "ubuntu-latest", True),
+    ("aarch64-unknown-linux-musl", "aarch64-unknown-linux-musl", "ubuntu-latest", True),
+    ("aarch64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "ubuntu-latest", True),
+    ("x86_64-apple-darwin", "x86_64-apple-darwin", "macos-15-intel", False),
+    ("aarch64-apple-darwin", "aarch64-apple-darwin", "macos-latest", False),
 ]
 
 
 def rust_targets(info: dict) -> list[tuple[str, str, str, bool]]:
     key_map = {
-        "x86_64-unknown-linux-musl":   "target_x86_64_linux_musl",
-        "x86_64-unknown-linux-gnu":    "target_x86_64_linux_gnu",
-        "aarch64-unknown-linux-musl":  "target_aarch64_linux_musl",
-        "aarch64-unknown-linux-gnu":   "target_aarch64_linux_gnu",
-        "x86_64-apple-darwin":         "target_x86_64_darwin",
-        "aarch64-apple-darwin":        "target_aarch64_darwin",
+        "x86_64-unknown-linux-musl": "target_x86_64_linux_musl",
+        "x86_64-unknown-linux-gnu": "target_x86_64_linux_gnu",
+        "aarch64-unknown-linux-musl": "target_aarch64_linux_musl",
+        "aarch64-unknown-linux-gnu": "target_aarch64_linux_gnu",
+        "x86_64-apple-darwin": "target_x86_64_darwin",
+        "aarch64-apple-darwin": "target_aarch64_darwin",
     }
     out = []
     for triple, label, runner, cross in RUST_TARGETS:
@@ -156,8 +162,11 @@ def rust_targets(info: dict) -> list[tuple[str, str, str, bool]]:
 
 
 def go_targets(info: dict) -> list[str]:
-    """gopls builds 4 targets via goreleaser — always returns the same list
-    if the tool is a Go tool (the go-target_* booleans are not used)."""
+    """Gopls builds 4 targets via goreleaser.
+
+    Always returns the same list if the tool is a Go tool (the
+    go-target_* booleans are not used).
+    """
     if info.get("type") != "golang":
         return []
     return ["linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"]
@@ -204,6 +213,7 @@ def normalize_tag(tool: str, tag_name: str) -> str | None:
 
 
 # --- Per-tool dispatch ---------------------------------------------
+
 
 def dispatch_rust(
     tool_gh: Github,
@@ -280,6 +290,7 @@ def dispatch_go(
 
 # --- Main loop -----------------------------------------------------
 
+
 def process_tool(name: str, info: dict):
     sub_repo = info["repo"]
     main_gh = Github()  # main repo (where this scheduler lives)
@@ -288,16 +299,22 @@ def process_tool(name: str, info: dict):
 
     head_sha = upstream_gh.get_commit("HEAD")
 
-    # === nightly release ===
+    # === nightly release (opt-in per tool) ===
+    # Nightly builds are off by default: a tool only gets them when
+    # build.json sets "nightly": true. Absent or false means tag-only —
+    # the tag dispatch below still runs.
     # Asset names carry no commit hash, so the release body (written by
     # uploader.py, one line per target) is the only record of what each
     # target was built from. Rebuild exactly the stale targets.
-    print(f"[{name}] nightly")
-    built = tool_gh.get_built_target_shas("nightly")
-    if info.get("type") == "rust":
-        dispatch_rust(tool_gh, main_gh, name, info, head_sha, release="nightly", built=built)
-    elif info.get("type") == "golang":
-        dispatch_go(tool_gh, main_gh, name, info, head_sha, release="nightly", built=built)
+    if info.get("nightly", False):
+        print(f"[{name}] nightly")
+        built = tool_gh.get_built_target_shas("nightly")
+        if info.get("type") == "rust":
+            dispatch_rust(tool_gh, main_gh, name, info, head_sha, release="nightly", built=built)
+        elif info.get("type") == "golang":
+            dispatch_go(tool_gh, main_gh, name, info, head_sha, release="nightly", built=built)
+    else:
+        print(f"[{name}] nightly disabled — tag builds only")
 
     # === tag release (only the latest publishable tag) ===
     # GitHub's /tags endpoint returns tags ordered by creation date,
@@ -318,7 +335,7 @@ def process_tool(name: str, info: dict):
         # works for semver (2.15.0) and date-based (2026-09-04) tags
         m = TAG_RULES.get(name, TAG_RULES["_default"])["match"].match(tag_name)
         version_str = m.group(1)
-        parts = tuple(int(p) for p in re.split(r'[.-]', version_str))
+        parts = tuple(int(p) for p in re.split(r"[.-]", version_str))
         tag_candidates.append((parts, tag["commit"]["sha"], release_name))
     if tag_candidates:
         # pick the highest semver tag
